@@ -635,8 +635,13 @@ configure_ananicy_rules() {
 # ============================================================
 
 # --- Rust / Cargo / C++ toolchain: push to background ----------
-{"name": "cargo","nice": 19,"sched": "idle","ioclass": "idle"}
+# The compilers carry the background classes, not cargo itself: a child
+# inherits its parent's scheduling class, nice value and I/O class, so an idle
+# cargo would also starve every test binary `cargo test`/`cargo nextest run`
+# starts, build scripts, and `cargo run` programs (#13).
+{"name": "cargo","nice": 5,"sched": "other","ioclass": "best-effort"}
 {"name": "rustc","nice": 19,"sched": "idle","ioclass": "idle"}
+{"name": "clippy-driver","nice": 19,"sched": "idle","ioclass": "idle"}
 {"name": "rust-analyzer","nice": 15,"sched": "batch","ioclass": "best-effort"}
 {"name": "cc1plus","nice": 15,"sched": "batch","ioclass": "idle"}
 {"name": "cc1","nice": 15,"sched": "batch","ioclass": "idle"}

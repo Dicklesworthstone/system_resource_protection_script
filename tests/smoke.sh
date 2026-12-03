@@ -210,6 +210,24 @@ if [ -n "$PRUNE_SED" ]; then
     echo "[check] ananicy override pruning OK"
 fi
 
+echo "[smoke] cargo itself stays out of the idle class (#13)"
+# Children inherit scheduling class, nice value and I/O class, so an idle cargo
+# starves the test binaries cargo test / cargo nextest run start. Only the
+# compilers carry the background classes.
+if sed '/^[[:space:]]*#/d' "$tmpdir/srps.rules" \
+    | grep -E '"name"[[:space:]]*:[[:space:]]*"(cargo|cargo-nextest)"' \
+    | grep -q -E '"(sched|ioclass)"[[:space:]]*:[[:space:]]*"idle"'; then
+    echo "FATAL: an SRPS rule puts cargo or cargo-nextest in the idle class"
+    exit 1
+fi
+for compiler in rustc clippy-driver; do
+    if ! grep -q "^{\"name\": \"${compiler}\",\"nice\": 19,\"sched\": \"idle\",\"ioclass\": \"idle\"}$" "$tmpdir/srps.rules"; then
+        echo "FATAL: ${compiler} lost its background rule"
+        exit 1
+    fi
+done
+echo "[check] cargo scheduling class OK"
+
 echo "[smoke] installer re-runs and uninstall keep the user's 10-local rules (#12)"
 # Every re-run with a successful community fetch used to remove the whole tree,
 # and the backup is taken only on the first install, so 10-local/ was lost with
