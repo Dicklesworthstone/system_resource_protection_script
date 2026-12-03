@@ -210,6 +210,75 @@ if [ -n "$PRUNE_SED" ]; then
     echo "[check] ananicy override pruning OK"
 fi
 
+echo "[smoke] installer re-runs and uninstall keep the user's 10-local rules (#12)"
+# Every re-run with a successful community fetch used to remove the whole tree,
+# and the backup is taken only on the first install, so 10-local/ was lost with
+# no copy anywhere. Run the real rules step and uninstall step against a temp
+# tree, with a local fixture standing in for the community clone.
+if [ -n "$PRUNE_SED" ]; then
+    root="$tmpdir/reinstall"
+    fixture="$root/community"
+    etc="$root/etc/ananicy.d"
+    mkdir -p "$fixture/00-default/Development" "$fixture/.git" "$etc/10-local"
+    printf '{ "name": "cargo", "type": "BG_CPUIO" }\n' > "$fixture/00-default/Development/rust.rules"
+    printf 'loglevel = info\n' > "$fixture/ananicy.conf"
+    # The tree as it was before SRPS, with a user rule already in 10-local.
+    printf 'loglevel = warn\n' > "$etc/ananicy.conf"
+    printf '{"name": "make", "nice": 2}\n' > "$etc/10-local/old.rules"
+    {
+        sed -n '/^SRPS_ANANICY_DIR=/,/^SRPS_ANANICY_PRUNE_MARK=/p' install.sh
+        sed -n '/^srps_prune_conflicting_rules() {/,/^}/p' install.sh
+        sed -n '/^configure_ananicy_rules() {/,/^}/p' install.sh
+        sed -n '/^remove_srps_ananicy_rules() {/,/^}/p' install.sh
+        sed -n '/^uninstall_ananicy_config() {/,/^}/p' install.sh
+    } | sed "s#/etc/ananicy.d#${etc}#g" > "$root/steps.sh"
+    run_step() {  # run_step LABEL FUNCTION
+        (
+            PATH="$tmpdir/bin:$PATH"
+            sudo() { [ "$1" = chown ] && return 0; "$@"; }
+            print_step() { :; }; print_info() { :; }; print_success() { :; }; print_warning() { :; }
+            maybe_dry_run() { return 1; }
+            retry_cmd() { cp -a "$fixture/." "${1##* }/"; }
+            # shellcheck disable=SC2034  # read by the sourced installer steps
+            TOTAL_STEPS=4 ENABLE_ANANICY=1 HAS_SYSTEMD=0 DRY_RUN=0
+            # shellcheck disable=SC1091
+            . "$root/steps.sh"
+            "$2"
+        ) > "$root/$1.log" 2>&1 || { echo "FATAL: $2 ($1) failed:"; cat "$root/$1.log"; exit 1; }
+    }
+    run_step install-1 configure_ananicy_rules
+    expect 1 '^{"name": "make", "nice": 2}$' "$etc/10-local/old.rules"
+    printf '{"name": "cargo", "nice": 3}\n' > "$etc/10-local/mine.rules"
+    sleep 1  # a distinct backup timestamp if one were (wrongly) taken again
+    run_step install-2 configure_ananicy_rules
+    expect 1 '^{"name": "cargo", "nice": 3}$' "$etc/10-local/mine.rules"
+    expect 1 '^{"name": "make", "nice": 2}$' "$etc/10-local/old.rules"
+    # 10-local was present for the prune, so it still outranks SRPS.
+    expect 1 '^# \[srps-override\] {"name": "cargo"' "$etc/zz-srps/system-resource-protection.rules"
+    expect 1 '^# \[srps-override\] { "name": "cargo"' "$etc/00-default/Development/rust.rules"
+    expect 1 '^loglevel = info$' "$etc/ananicy.conf"
+    if [ -e "$etc/.git" ]; then
+        echo "FATAL: the community clone's .git was copied into the rules tree"
+        exit 1
+    fi
+    run_step uninstall uninstall_ananicy_config
+    expect 1 '^loglevel = warn$' "$etc/ananicy.conf"
+    expect 1 '^{"name": "cargo", "nice": 3}$' "$etc/10-local/mine.rules"
+    expect 1 '^{"name": "make", "nice": 2}$' "$etc/10-local/old.rules"
+    if [ -e "$etc/zz-srps" ] || [ -e "$etc/.srps_backup" ]; then
+        echo "FATAL: uninstall left SRPS files in the restored tree"
+        exit 1
+    fi
+    # The pre-install 10-local differed (no mine.rules), so it is kept aside.
+    kept="$(find "$root/etc" -maxdepth 1 -name 'ananicy.d.backup-*.pre-install-10-local' | head -n1)"
+    if [ -z "$kept" ] || [ ! -f "$kept/old.rules" ] || [ -e "$kept/mine.rules" ]; then
+        echo "FATAL: uninstall did not keep the pre-install 10-local copy aside"
+        ls -la "$root/etc"
+        exit 1
+    fi
+    echo "[check] 10-local survives re-install and uninstall OK"
+fi
+
 echo "[smoke] ananicy-cpp detection survives a PATH without /usr/local/bin (ACFS #386)"
 # ACFS runs verified installers with PATH=/usr/sbin:/usr/bin:/sbin:/bin. CMake
 # installs ananicy-cpp to /usr/local/bin, so a plain `command -v` guard rebuilt

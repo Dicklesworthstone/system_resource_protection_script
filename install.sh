@@ -594,7 +594,11 @@ configure_ananicy_rules() {
         fi
         
         if [ "$fetch_success" -eq 1 ]; then
-            sudo rm -rf /etc/ananicy.d
+            # Replace everything except 10-local/: it holds the user's own
+            # rules, which outrank SRPS (see the prune below), SRPS never
+            # writes there, and the backup above is taken only on the first
+            # install, so deleting it here would lose the user's rules (#12).
+            sudo find /etc/ananicy.d -mindepth 1 -maxdepth 1 ! -name 10-local -exec rm -rf {} +
         else
             print_warning "Download failed; preserving existing /etc/ananicy.d and just updating SRPS rules."
         fi
@@ -2500,8 +2504,29 @@ uninstall_ananicy_config() {
         backup_dir="$(sudo cat "$backup_file" 2>/dev/null | head -n1 || echo "")"
         if [ -n "$backup_dir" ] && sudo test -d "$backup_dir" 2>/dev/null; then
             print_info "Restoring Ananicy rules from $backup_dir"
+            # 10-local/ holds the user's rules, not SRPS's: carry the live copy
+            # into the restored tree instead of deleting it with the rest (#12).
+            local live_local=""
+            if sudo test -d /etc/ananicy.d/10-local 2>/dev/null; then
+                live_local="${backup_dir}.live-10-local"
+                sudo mv /etc/ananicy.d/10-local "$live_local"
+            fi
             sudo rm -rf /etc/ananicy.d
             sudo mv "$backup_dir" /etc/ananicy.d
+            if [ -n "$live_local" ]; then
+                if sudo test -e /etc/ananicy.d/10-local 2>/dev/null; then
+                    if sudo diff -rq /etc/ananicy.d/10-local "$live_local" >/dev/null 2>&1; then
+                        sudo rm -rf /etc/ananicy.d/10-local
+                    else
+                        # The pre-install copy differs: keep it, outside the
+                        # rules tree so ananicy-cpp does not load it twice.
+                        sudo mv /etc/ananicy.d/10-local "${backup_dir}.pre-install-10-local"
+                        print_warning "Kept the pre-install 10-local rules at ${backup_dir}.pre-install-10-local"
+                    fi
+                fi
+                sudo mv "$live_local" /etc/ananicy.d/10-local
+                print_info "Kept your /etc/ananicy.d/10-local rules"
+            fi
             print_success "Restored /etc/ananicy.d from backup"
         else
             print_warning "Recorded Ananicy backup directory is invalid; removing SRPS rules only."
